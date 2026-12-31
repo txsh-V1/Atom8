@@ -7,7 +7,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from atom8 import overseer
-from atom8.agents import blueprint, research, scope
+from atom8.agents import blueprint, research, scaffold, scope
 
 app = typer.Typer(help="Atom8: 7 specialist agents + 1 Armored Overseer.")
 console = Console()
@@ -128,8 +128,37 @@ def new(idea: str, out_dir: str = "workspace") -> None:
     )
     typer.confirm("CEO Gate: Approve blueprint and lock for build?", abort=True)
     console.print(
-        "[bold cyan]Blueprint LOCKED. Ready for Stage 4 (Scaffold).[/bold cyan]"
+        "[bold cyan]Blueprint LOCKED. Starting Stage 4 (Scaffold)...[/bold cyan]"
     )
+
+    # Stage 4: Scaffold
+    with console.status(
+        "[bold cyan]Stage 4: Scaffold Agent is building the project skeleton...[/bold cyan]"
+    ):
+        scaffold_files = scaffold.run(final_scope, stack_md, plan_md)
+
+    project_dir = target_dir / "project"
+    project_dir.mkdir(parents=True, exist_ok=True)
+    project_root = project_dir.resolve()
+
+    created_paths: list[str] = []
+    for rel_path, content in scaffold_files.items():
+        dest = (project_dir / rel_path).resolve()
+        if not dest.is_relative_to(project_root):
+            raise ValueError(f"Blocked path escape: {rel_path}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8")
+        created_paths.append(rel_path)
+
+    file_list = "\n".join(f"- `{path}`" for path in created_paths)
+    console.print(
+        Panel(
+            Markdown(file_list),
+            title="Stage 4: Scaffold Created",
+            border_style="blue",
+        )
+    )
+    console.print(f"[bold green]Project skeleton ready at:[/bold green] {project_root}")
 
 
 @app.command()
