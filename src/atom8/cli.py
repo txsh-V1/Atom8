@@ -8,7 +8,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from atom8 import overseer
-from atom8.agents import blueprint, builder, qa, research, scaffold, scope
+from atom8.agents import blueprint, builder, qa, research, scaffold, scope, ship
 
 app = typer.Typer(help="Atom8: 7 specialist agents + 1 Armored Overseer.")
 console = Console()
@@ -337,6 +337,7 @@ def run_qa(out_dir: str = "workspace", max_fixes: int = 2) -> None:
                     border_style="bold green",
                 )
             )
+            run_ship(out_dir=out_dir)
             return
 
         console.print(
@@ -381,6 +382,57 @@ def run_qa(out_dir: str = "workspace", max_fixes: int = 2) -> None:
 
         touched = ", ".join(f"`{p}`" for p in fixed_files)
         console.print(f"[bold cyan]Applied fixes to:[/bold cyan] {touched}")
+
+
+@app.command(name="ship")
+def run_ship(out_dir: str = "workspace") -> None:
+    """Run Stage 7 (Ship Agent) to generate README and CI workflow."""
+    target_dir = Path(out_dir)
+    scope_file = target_dir / "SCOPE.md"
+    stack_file = target_dir / "STACK.md"
+    plan_file = target_dir / "PLAN.md"
+    project_dir = target_dir / "project"
+
+    for required in (scope_file, stack_file, plan_file):
+        if not required.exists():
+            console.print(f"[bold red]Missing required file:[/bold red] {required}")
+            raise typer.Exit(code=1)
+
+    if not project_dir.exists():
+        console.print(f"[bold red]Missing project folder:[/bold red] {project_dir}")
+        raise typer.Exit(code=1)
+
+    project_root = project_dir.resolve()
+    scope_md = scope_file.read_text(encoding="utf-8")
+    stack_md = stack_file.read_text(encoding="utf-8")
+    plan_md = plan_file.read_text(encoding="utf-8")
+    project_files = _read_project_files(project_dir, include_tests=True)
+
+    with console.status(
+        "[bold magenta]Stage 7: Ship Agent is generating README & CI...[/bold magenta]"
+    ):
+        ship_files = ship.run(scope_md, stack_md, plan_md, project_files)
+
+    written: list[str] = []
+    for rel_path, content in ship_files.items():
+        dest = (project_dir / rel_path).resolve()
+        if not dest.is_relative_to(project_root):
+            raise ValueError(f"Blocked path escape: {rel_path}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8")
+        written.append(rel_path)
+
+    file_list = "\n".join(f"- `{path}`" for path in sorted(written))
+    console.print(
+        Panel(
+            Markdown(
+                f"{file_list}\n\n"
+                f"Project packaged and ready to ship at `{project_root}`."
+            ),
+            title="Stage 7: Ship Complete [v1.0.0 READY]",
+            border_style="bold magenta",
+        )
+    )
 
 
 @app.command()
