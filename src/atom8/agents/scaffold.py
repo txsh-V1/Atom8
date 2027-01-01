@@ -1,4 +1,4 @@
-import json
+import re
 from pathlib import PurePosixPath
 
 from atom8.llm import ask_llm
@@ -6,41 +6,56 @@ from atom8.llm import ask_llm
 AGENT_NAME = "Scaffold Agent"
 MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 
+FILE_BLOCK_RE = re.compile(
+    r'<file\s+path=["\']([^"\']+)["\']\s*>\r?\n?(.*?)\r?\n?</file>',
+    re.DOTALL,
+)
+
 SYSTEM_PROMPT = """You are Atom8's Scaffold Agent (Stage 4).
 Your ONLY job is to turn PLAN.md's Folder Tree into minimal starter skeleton files.
 
-Return ONLY a valid JSON object mapping each relative file path to its starter content.
-Example:
-{
-  "sortdrop.py": "#!/usr/bin/env python3\\n\\"\\"\\"SortDrop CLI.\\"\\"\\"\\n\\ndef main() -> None:\\n    pass\\n"
-}
+Output ONLY XML file blocks with real, unescaped code inside:
+<file path="sortdrop.py">
+#!/usr/bin/env python3
+\"\"\"SortDrop CLI.\"\"\"
+
+
+def main() -> None:
+    pass
+</file>
 
 Rules:
 - Create ONLY the files listed in PLAN.md's Folder Tree.
 - Write ONLY minimal skeletons (approved imports, empty function stubs, TODO comments).
 - Do NOT write full implementation logic (that is Stage 5's job).
+- NEVER wrap code in markdown fences (```) or JSON.
 - Use relative forward-slash paths only (no leading '/', no '..', no drive letters).
-- Output raw JSON ONLY. No greetings, no explanation, no extra text.
+- Output ONLY <file> blocks. No greetings, no explanation, no extra text.
 """
 
 
-def _parse_file_map(raw: str) -> dict[str, str]:
-    """Extract and validate a safe {relative_path: content} dict from LLM output."""
-    text = raw.strip()
-    start = text.find("{")
-    end = text.rfind("}")
-    if start == -1 or end == -1 or end <= start:
-        raise ValueError("Scaffold Agent did not return a valid JSON object.")
+def _clean_file_content(content: str) -> str:
+    """Strip accidental markdown fences and ensure a trailing newline."""
+    lines = content.splitlines()
+    if (
+        len(lines) >= 2
+        and lines[0].strip().startswith("```")
+        and lines[-1].strip() == "```"
+    ):
+        lines = lines[1:-1]
+    text = "\n".join(lines)
+    return f"{text}\n" if text and not text.endswith("\n") else text
 
-    data = json.loads(text[start : end + 1])
-    if not isinstance(data, dict) or not data:
-        raise ValueError("Scaffold output must be a non-empty JSON object of files.")
+
+def _parse_file_blocks(raw: str) -> dict[str, str]:
+    """Extract and validate safe {relative_path: content} pairs from XML blocks."""
+    matches = list(FILE_BLOCK_RE.finditer(raw))
+    if not matches:
+        raise ValueError("Scaffold Agent did not return any valid <file> blocks.")
 
     safe_files: dict[str, str] = {}
-    for rel_path, content in data.items():
-        if not isinstance(rel_path, str) or not isinstance(content, str):
-            raise TypeError(f"Invalid file entry in scaffold output: {rel_path!r}")
-
+    for match in matches:
+        rel_path, content = match.group(1), match.group(2)
         clean_path = rel_path.strip().replace("\\", "/")
         clean_path = clean_path.removeprefix("./")
 
@@ -53,7 +68,7 @@ def _parse_file_map(raw: str) -> dict[str, str]:
         ):
             raise ValueError(f"Blocked unsafe scaffold path: {rel_path!r}")
 
-        safe_files[clean_path] = content
+        safe_files[clean_path] = _clean_file_content(content)
 
     return safe_files
 
@@ -75,4 +90,4 @@ def run(
         user_prompt=user_prompt,
         model=model,
     )
-    return _parse_file_map(raw)
+    return _parse_file_blocks(raw)

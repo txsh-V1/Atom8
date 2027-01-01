@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 
 import typer
@@ -7,10 +8,33 @@ from rich.panel import Panel
 from rich.table import Table
 
 from atom8 import overseer
-from atom8.agents import blueprint, research, scaffold, scope
+from atom8.agents import blueprint, builder, research, scaffold, scope
 
 app = typer.Typer(help="Atom8: 7 specialist agents + 1 Armored Overseer.")
 console = Console()
+
+SKIP_DIRS = {".git", ".venv", "__pycache__"}
+
+
+def _read_project_files(project_dir: Path) -> dict[str, str]:
+    """Read all text files currently inside workspace/project."""
+    files: dict[str, str] = {}
+    if not project_dir.exists():
+        return files
+
+    for file_path in sorted(project_dir.rglob("*")):
+        if not file_path.is_file():
+            continue
+        rel = file_path.relative_to(project_dir)
+        if any(part in SKIP_DIRS for part in rel.parts):
+            continue
+        try:
+            files[rel.as_posix()] = file_path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+
+    return files
+
 
 PIPELINE = [
     ("1", "Scope", "SCOPE.md", "READY"),
@@ -138,6 +162,8 @@ def new(idea: str, out_dir: str = "workspace") -> None:
         scaffold_files = scaffold.run(final_scope, stack_md, plan_md)
 
     project_dir = target_dir / "project"
+    if project_dir.exists():
+        shutil.rmtree(project_dir)
     project_dir.mkdir(parents=True, exist_ok=True)
     project_root = project_dir.resolve()
 
@@ -159,6 +185,81 @@ def new(idea: str, out_dir: str = "workspace") -> None:
         )
     )
     console.print(f"[bold green]Project skeleton ready at:[/bold green] {project_root}")
+    build(out_dir=out_dir)
+
+
+@app.command()
+def build(out_dir: str = "workspace") -> None:
+    """Run Stage 5 (Build Loop) on an existing scaffolded workspace."""
+    target_dir = Path(out_dir)
+    scope_file = target_dir / "SCOPE.md"
+    stack_file = target_dir / "STACK.md"
+    plan_file = target_dir / "PLAN.md"
+    project_dir = target_dir / "project"
+
+    for required in (scope_file, stack_file, plan_file):
+        if not required.exists():
+            console.print(f"[bold red]Missing required file:[/bold red] {required}")
+            raise typer.Exit(code=1)
+
+    project_dir.mkdir(parents=True, exist_ok=True)
+    project_root = project_dir.resolve()
+
+    scope_md = scope_file.read_text(encoding="utf-8")
+    stack_md = stack_file.read_text(encoding="utf-8")
+    plan_md = plan_file.read_text(encoding="utf-8")
+
+    tasks = builder.extract_build_tasks(plan_md)
+    if not tasks:
+        console.print(
+            "[bold green]All build checkboxes are already complete![/bold green]"
+        )
+        return
+
+    console.print(
+        f"[bold cyan]Stage 5: Build Loop starting ({len(tasks)} checkboxes)...[/bold cyan]"
+    )
+
+    for idx, task in enumerate(tasks, start=1):
+        current_files = _read_project_files(project_dir)
+        with console.status(
+            f"[bold cyan][{idx}/{len(tasks)}] Building:[/bold cyan] {task}"
+        ):
+            updated_files = builder.run(
+                task=task,
+                scope_md=scope_md,
+                stack_md=stack_md,
+                plan_md=plan_md,
+                current_files=current_files,
+            )
+
+        for rel_path, content in updated_files.items():
+            dest = (project_dir / rel_path).resolve()
+            if not dest.is_relative_to(project_root):
+                raise ValueError(f"Blocked path escape: {rel_path}")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(content, encoding="utf-8")
+
+        plan_md = builder.mark_task_done(plan_md, task)
+        plan_file.write_text(plan_md, encoding="utf-8")
+
+        if updated_files:
+            touched = ", ".join(f"`{p}`" for p in updated_files)
+            console.print(
+                f"[bold green]✓ [{idx}/{len(tasks)}][/bold green] {task} -> {touched}"
+            )
+        else:
+            console.print(
+                f"[bold yellow]✓ [{idx}/{len(tasks)}][/bold yellow] {task} (no code changes)"
+            )
+
+    console.print(
+        Panel(
+            f"Completed **{len(tasks)}** build checkboxes.\nProject ready at `{project_root}`.",
+            title="Stage 5: Build Complete",
+            border_style="bold green",
+        )
+    )
 
 
 @app.command()
