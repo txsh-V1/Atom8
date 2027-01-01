@@ -8,15 +8,19 @@ from rich.panel import Panel
 from rich.table import Table
 
 from atom8 import overseer
-from atom8.agents import blueprint, builder, research, scaffold, scope
+from atom8.agents import blueprint, builder, qa, research, scaffold, scope
 
 app = typer.Typer(help="Atom8: 7 specialist agents + 1 Armored Overseer.")
 console = Console()
 
-SKIP_DIRS = {".git", ".venv", "__pycache__"}
+SKIP_DIRS = {".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache"}
 
 
-def _read_project_files(project_dir: Path) -> dict[str, str]:
+def _read_project_files(
+    project_dir: Path,
+    *,
+    include_tests: bool = False,
+) -> dict[str, str]:
     """Read all text files currently inside workspace/project."""
     files: dict[str, str] = {}
     if not project_dir.exists():
@@ -27,6 +31,8 @@ def _read_project_files(project_dir: Path) -> dict[str, str]:
             continue
         rel = file_path.relative_to(project_dir)
         if any(part in SKIP_DIRS for part in rel.parts):
+            continue
+        if not include_tests and rel.parts[0] == "tests":
             continue
         try:
             files[rel.as_posix()] = file_path.read_text(encoding="utf-8")
@@ -255,11 +261,126 @@ def build(out_dir: str = "workspace") -> None:
 
     console.print(
         Panel(
-            f"Completed **{len(tasks)}** build checkboxes.\nProject ready at `{project_root}`.",
+            Markdown(
+                f"Completed **{len(tasks)}** build checkboxes.\n"
+                f"Project ready at `{project_root}`."
+            ),
             title="Stage 5: Build Complete",
             border_style="bold green",
         )
     )
+    run_qa(out_dir=out_dir)
+
+
+@app.command(name="qa")
+def run_qa(out_dir: str = "workspace", max_fixes: int = 2) -> None:
+    """Run Stage 6 (Hostile QA + Auto-Fix Loop) on a built workspace."""
+    target_dir = Path(out_dir)
+    scope_file = target_dir / "SCOPE.md"
+    stack_file = target_dir / "STACK.md"
+    plan_file = target_dir / "PLAN.md"
+    project_dir = target_dir / "project"
+
+    for required in (scope_file, stack_file, plan_file):
+        if not required.exists():
+            console.print(f"[bold red]Missing required file:[/bold red] {required}")
+            raise typer.Exit(code=1)
+
+    if not project_dir.exists():
+        console.print(f"[bold red]Missing project folder:[/bold red] {project_dir}")
+        raise typer.Exit(code=1)
+
+    project_root = project_dir.resolve()
+    scope_md = scope_file.read_text(encoding="utf-8")
+    stack_md = stack_file.read_text(encoding="utf-8")
+    plan_md = plan_file.read_text(encoding="utf-8")
+
+    app_files = _read_project_files(project_dir)
+    with console.status(
+        "[bold yellow]Stage 6: Hostile QA is writing adversarial tests...[/bold yellow]"
+    ):
+        test_files = qa.run(scope_md, stack_md, plan_md, app_files)
+
+    tests_dir = project_dir / "tests"
+    if tests_dir.exists():
+        shutil.rmtree(tests_dir)
+
+    for rel_path, content in test_files.items():
+        dest = (project_dir / rel_path).resolve()
+        if not dest.is_relative_to(project_root):
+            raise ValueError(f"Blocked path escape: {rel_path}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8")
+
+    test_list = "\n".join(f"- `{path}`" for path in sorted(test_files))
+    console.print(
+        Panel(
+            Markdown(test_list),
+            title="Stage 6: Adversarial Tests Generated",
+            border_style="yellow",
+        )
+    )
+
+    for attempt in range(max_fixes + 1):
+        with console.status(
+            f"[bold yellow]Running ruff + pytest (check {attempt + 1}/{max_fixes + 1})...[/bold yellow]"
+        ):
+            report = qa.run_checks(project_dir)
+
+        if report.passed:
+            console.print(
+                Panel(
+                    Markdown(
+                        f"**Ruff:** PASS\n\n**Pytest:**\n```\n{report.pytest_output}\n```"
+                    ),
+                    title="Stage 6: Hostile QA [PASS]",
+                    border_style="bold green",
+                )
+            )
+            return
+
+        console.print(
+            Panel(
+                Markdown(report.failure_summary()),
+                title=f"Stage 6: Hostile QA [FAIL - Attempt {attempt + 1}]",
+                border_style="bold red",
+            )
+        )
+
+        if attempt == max_fixes:
+            console.print(
+                "[bold red]QA gate failed after max auto-fix retries.[/bold red]"
+            )
+            raise typer.Exit(code=1)
+
+        with console.status(
+            f"[bold cyan]Repair Mode: Build Agent fixing failures ({attempt + 1}/{max_fixes})...[/bold cyan]"
+        ):
+            current_app = _read_project_files(project_dir)
+            fixed_files = builder.fix(
+                qa_report=report.failure_summary(),
+                scope_md=scope_md,
+                stack_md=stack_md,
+                plan_md=plan_md,
+                current_files=current_app,
+                test_files=test_files,
+            )
+
+        if not fixed_files:
+            console.print(
+                "[bold red]Build Agent returned no valid app fixes.[/bold red]"
+            )
+            raise typer.Exit(code=1)
+
+        for rel_path, content in fixed_files.items():
+            dest = (project_dir / rel_path).resolve()
+            if not dest.is_relative_to(project_root):
+                raise ValueError(f"Blocked path escape: {rel_path}")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(content, encoding="utf-8")
+
+        touched = ", ".join(f"`{p}`" for p in fixed_files)
+        console.print(f"[bold cyan]Applied fixes to:[/bold cyan] {touched}")
 
 
 @app.command()

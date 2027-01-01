@@ -153,3 +153,52 @@ def run(
         model=model,
     )
     return _parse_file_blocks(raw)
+
+
+FIX_SYSTEM_PROMPT = """You are Atom8's Build Agent running in Repair Mode.
+Hostile QA (ruff + pytest) found failures in your code. Fix the application code
+so EVERY check passes while still obeying SCOPE.md and STACK.md.
+
+Output ONLY XML file blocks with the COMPLETE updated application file(s):
+<file path="relative/path.py">
+# full fixed file contents here
+</file>
+
+Rules:
+- Fix the APPLICATION code only—NEVER edit or delete files in `tests/`.
+- NEVER use markdown code fences (```) inside <file> tags.
+- Always output the FULL file inside <file>, never partial diffs.
+- Output ONLY <file> blocks. No greetings or extra commentary.
+"""
+
+
+def fix(
+    qa_report: str,
+    scope_md: str,
+    stack_md: str,
+    plan_md: str,
+    current_files: dict[str, str],
+    test_files: dict[str, str],
+    model: str = MODEL,
+) -> dict[str, str]:
+    """Repair application code based on failing ruff/pytest output."""
+    user_prompt = (
+        f"### QA FAILURES TO FIX\n{qa_report}\n\n"
+        f"### SCOPE.md\n{scope_md}\n\n"
+        f"### STACK.md\n{stack_md}\n\n"
+        f"### PLAN.md\n{plan_md}\n\n"
+        f"### READ-ONLY QA TESTS\n{_format_current_files(test_files)}\n\n"
+        f"### CURRENT APPLICATION FILES\n{_format_current_files(current_files)}"
+    )
+    raw = ask_llm(
+        system_prompt=FIX_SYSTEM_PROMPT,
+        user_prompt=user_prompt,
+        model=model,
+    )
+    updated = _parse_file_blocks(raw)
+    return {
+        path: content
+        for path, content in updated.items()
+        if not path.startswith("tests/")
+        and not PurePosixPath(path).name.startswith("test_")
+    }
